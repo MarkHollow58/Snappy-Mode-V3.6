@@ -1,1 +1,104 @@
-
+# Snappy Mode (Optimize only): makes Windows feel faster.
+# Paste the whole script into PowerShell and press Enter. No admin needed.
+# It saves your original settings to %LOCALAPPDATA%\SnappyMode.json first,
+# so the separate Undo script can restore them.
+& {
+$ErrorActionPreference = 'Stop'
+$backup = Join-Path $env:LOCALAPPDATA 'SnappyMode.json'
+$cv = 'HKCU:\Software\Microsoft\Windows\CurrentVersion'
+$regMap = @{
+    Transparency = "$cv\Themes\Personalize", 'EnableTransparency'
+    Taskbar      = "$cv\Explorer\Advanced", 'TaskbarAnimations'
+    GameDVR      = 'HKCU:\System\GameConfigStore', 'GameDVR_Enabled'
+    AppCapture   = "$cv\GameDVR", 'AppCaptureEnabled'
+    Tips         = "$cv\ContentDeliveryManager", 'SubscribedContent-338389Enabled'
+    Suggestions  = "$cv\ContentDeliveryManager", 'SystemPaneSuggestionsEnabled'
+}
+$target = [ordered]@{
+    MinAnimate = 0; ClientAnim = 0; MenuDelay = 50
+    Transparency = 0; Taskbar = 0; GameDVR = 0; AppCapture = 0
+    Tips = 0; Suggestions = 0
+    Plan = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
+}
+if (-not ('SnappySpi' -as [type])) {
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class SnappySpi {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ANIMATIONINFO { public uint cbSize; public int iMinAnimate; }
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint a, uint p, ref int v, uint f);
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint a, uint p, IntPtr v, uint f);
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint a, uint p, ref ANIMATIONINFO v, uint f);
+    static void Check(bool ok) { if (!ok) throw new Exception("SystemParametersInfo failed"); }
+    public static int GetMenuDelay() { int v = 0; Check(SystemParametersInfo(0x006A, 0, ref v, 0)); return v; }
+    public static void SetMenuDelay(int ms) { Check(SystemParametersInfo(0x006B, (uint)ms, IntPtr.Zero, 3)); }
+    public static int GetMinAnimate() {
+        var a = new ANIMATIONINFO { cbSize = 8 };
+        Check(SystemParametersInfo(0x0048, 8, ref a, 0)); return a.iMinAnimate;
+    }
+    public static void SetMinAnimate(int on) {
+        var a = new ANIMATIONINFO { cbSize = 8, iMinAnimate = on };
+        Check(SystemParametersInfo(0x0049, 8, ref a, 3));
+    }
+    public static int GetClientAnim() { int v = 0; Check(SystemParametersInfo(0x1042, 0, ref v, 0)); return v; }
+    public static void SetClientAnim(int on) { Check(SystemParametersInfo(0x1043, 0, (IntPtr)on, 3)); }
+}
+"@
+}
+# Reads the current value of one setting (used to back up the originals)
+function Get-Setting($key) {
+    switch ($key) {
+        'MinAnimate' { return [SnappySpi]::GetMinAnimate() }
+        'ClientAnim' { return [SnappySpi]::GetClientAnim() }
+        'MenuDelay'  { return [SnappySpi]::GetMenuDelay() }
+        'Plan'       { return [regex]::Match([string](powercfg /getactivescheme), '[0-9a-fA-F-]{36}').Value }
+        default {
+            $path, $name = $regMap[$key]
+            return (Get-ItemProperty -Path $path -Name $name -ErrorAction SilentlyContinue).$name
+        }
+    }
+}
+function Set-Setting($key, $value) {
+    switch ($key) {
+        'MinAnimate' { [SnappySpi]::SetMinAnimate($value) }
+        'ClientAnim' { [SnappySpi]::SetClientAnim($value) }
+        'MenuDelay'  { [SnappySpi]::SetMenuDelay($value) }
+        'Plan' {
+            if ((powercfg /list) -match [regex]::Escape($value)) {
+                powercfg /setactive $value
+                if ($LASTEXITCODE -ne 0) { throw 'powercfg failed' }
+            } else { Write-Host 'High performance power plan not found; skipped.' -ForegroundColor Yellow }
+        }
+        default {
+            $path, $name = $regMap[$key]
+            if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
+            Set-ItemProperty -Path $path -Name $name -Value ([int]$value) -Type DWord
+        }
+    }
+}
+# Load any existing backup so earlier originals are never overwritten
+$saved = @{}
+if (Test-Path $backup) {
+    $raw = Get-Content $backup -Raw | ConvertFrom-Json
+    $parts = if ($raw.User) { $raw.User, $raw.Advanced } else { $raw }
+    foreach ($part in $parts) {
+        if ($part) { foreach ($p in $part.PSObject.Properties) { $saved[$p.Name] = $p.Value } }
+    }
+}
+# Save the originals BEFORE changing anything (any error here stops everything)
+foreach ($key in $target.Keys) {
+    if (-not $saved.ContainsKey($key)) { $saved[$key] = Get-Setting $key }
+}
+$saved | ConvertTo-Json -Depth 4 | Set-Content $backup
+# Apply the tweaks
+$failed = $false
+foreach ($key in @($target.Keys)) {
+    try { Set-Setting $key $target[$key] }
+    catch { Write-Host "Failed: $key ($_)" -ForegroundColor Yellow; $failed = $true }
+}
+if ($failed) { Write-Host 'Applied, with some errors (see above).' -ForegroundColor Yellow }
+else { Write-Host 'Snappy Mode applied. Sign out and back in to finish.' -ForegroundColor Green }
+Write-Host "Your original settings are saved in: $backup"
+}
+ 
