@@ -2,23 +2,23 @@
  There is 2 scripts.
 
 
- The optimizes your computer and the other undoes the settings the first script did.
+ The first script optimizes your computer and the other undoes the settings the first script did.
 
 
  The First Script
  Copy and paste it into Powershell and hit enter.
  Then sign out and back in.
- The script just turns off stuff that makes your PC slower.
+ The script just turns off stuff that makes your PC slower like cosmetic settings.
  It also puts your PC into performance mode. (If you are using a laptop it will drain the battery faster)
- Turns off game recording and Windows tips and suggestions
+ It also turns off game recording and Windows tips and suggestions.
 
 
  The Second Script
- Copy and paste that into Powershell and hit enter.
+ Copy and paste the script into Powershell and hit enter.
  It will just undo the stuff the first script did.
 
 
-WINDOWS 10/11 ONLY
+**WINDOWS 10/11 ONLY**
 
  
- By Mark.H
+ By ORBOT
