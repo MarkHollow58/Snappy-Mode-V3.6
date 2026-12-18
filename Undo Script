@@ -1,0 +1,93 @@
+# Snappy Mode (Undo): restores the settings the Optimize script changed.
+# Paste the whole script into PowerShell and press Enter. No admin needed.
+# It reads your original settings from %LOCALAPPDATA%\SnappyMode.json.
+& {
+$ErrorActionPreference = 'Stop'
+$backup = Join-Path $env:LOCALAPPDATA 'SnappyMode.json'
+$cv = 'HKCU:\Software\Microsoft\Windows\CurrentVersion'
+$regMap = @{
+    Transparency = "$cv\Themes\Personalize", 'EnableTransparency'
+    Taskbar      = "$cv\Explorer\Advanced", 'TaskbarAnimations'
+    GameDVR      = 'HKCU:\System\GameConfigStore', 'GameDVR_Enabled'
+    AppCapture   = "$cv\GameDVR", 'AppCaptureEnabled'
+    Tips         = "$cv\ContentDeliveryManager", 'SubscribedContent-338389Enabled'
+    Suggestions  = "$cv\ContentDeliveryManager", 'SystemPaneSuggestionsEnabled'
+}
+$userKeys = @('MinAnimate', 'ClientAnim', 'MenuDelay', 'Plan') + @($regMap.Keys)
+if (-not (Test-Path $backup)) {
+    Write-Host 'No backup found. Run the Optimize script first.' -ForegroundColor Yellow
+    return
+}
+if (-not ('SnappyUndoSpi' -as [type])) {
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class SnappyUndoSpi {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ANIMATIONINFO { public uint cbSize; public int iMinAnimate; }
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint a, uint p, IntPtr v, uint f);
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint a, uint p, ref ANIMATIONINFO v, uint f);
+    static void Check(bool ok) { if (!ok) throw new Exception("SystemParametersInfo failed"); }
+    public static void SetMenuDelay(int ms) { Check(SystemParametersInfo(0x006B, (uint)ms, IntPtr.Zero, 3)); }
+    public static void SetMinAnimate(int on) {
+        var a = new ANIMATIONINFO { cbSize = 8, iMinAnimate = on };
+        Check(SystemParametersInfo(0x0049, 8, ref a, 3));
+    }
+    public static void SetClientAnim(int on) { Check(SystemParametersInfo(0x1043, 0, (IntPtr)on, 3)); }
+}
+"@
+}
+function Restore-Setting($key, $value) {
+    switch ($key) {
+        'MinAnimate' { [SnappyUndoSpi]::SetMinAnimate($value) }
+        'ClientAnim' { [SnappyUndoSpi]::SetClientAnim($value) }
+        'MenuDelay'  { [SnappyUndoSpi]::SetMenuDelay($value) }
+        'Plan' {
+            if ($value -and ((powercfg /list) -match [regex]::Escape($value))) {
+                powercfg /setactive $value
+                if ($LASTEXITCODE -ne 0) { throw 'powercfg failed' }
+            } else { Write-Host 'Original power plan not found; left as it is.' -ForegroundColor Yellow }
+        }
+        default {
+            $path, $name = $regMap[$key]
+            $current = (Get-ItemProperty -Path $path -Name $name -ErrorAction SilentlyContinue).$name
+            if ($null -eq $value) {
+                # The setting didn't exist originally, so remove it
+                if ($null -ne $current) { Remove-ItemProperty -Path $path -Name $name }
+            } else {
+                if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
+                Set-ItemProperty -Path $path -Name $name -Value ([int]$value) -Type DWord
+            }
+        }
+    }
+}
+# Read the backup (works with backups from every earlier version)
+$raw = Get-Content $backup -Raw | ConvertFrom-Json
+$saved = @{}
+$parts = if ($raw.User) { $raw.User, $raw.Advanced } else { $raw }
+foreach ($part in $parts) {
+    if ($part) { foreach ($p in $part.PSObject.Properties) { $saved[$p.Name] = $p.Value } }
+}
+# Restore each setting
+$failed = $false
+foreach ($key in $userKeys) {
+    if (-not $saved.ContainsKey($key)) { continue }
+    try { Restore-Setting $key $saved[$key] }
+    catch { Write-Host "Failed: $key ($_)" -ForegroundColor Yellow; $failed = $true }
+}
+if ($failed) {
+    Write-Host 'Some settings failed. Your backup was kept so you can try again.' -ForegroundColor Yellow
+} else {
+    # Keep anything this script doesn't handle (advanced settings from older versions)
+    $rest = @{}
+    foreach ($k in $saved.Keys) { if ($k -notin $userKeys) { $rest[$k] = $saved[$k] } }
+    if ($rest.Count -gt 0) {
+        $rest | ConvertTo-Json -Depth 4 | Set-Content $backup
+        Write-Host "Restored. Advanced settings in your backup were left alone: $($rest.Keys -join ', ')" -ForegroundColor Yellow
+    } else {
+        Remove-Item $backup
+        Write-Host 'Original settings restored. Sign out and back in to finish.' -ForegroundColor Green
+    }
+}
+}
+ 
